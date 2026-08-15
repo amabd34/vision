@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OCR and structure German scanned payslips from a PDF."""
+"""OCR and structure German scanned payslips from a PDF or images."""
 
 from __future__ import annotations
 
@@ -21,6 +21,23 @@ import pytesseract
 from pdf2image import convert_from_path
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 from pytesseract import Output
+
+# HEIC/HEIF is what iPhones produce. Pillow cannot read it on its own, so we
+# register the optional decoder when it is installed. Absence is not fatal:
+# every other format still works and we surface a clear error only if someone
+# actually uploads a HEIC file without the decoder present.
+try:
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+    HEIF_SUPPORTED = True
+except Exception:  # pragma: no cover - depends on the optional dependency
+    HEIF_SUPPORTED = False
+
+# Raster page inputs we accept in addition to PDF. Each image is one page.
+IMAGE_SUFFIXES = {
+    ".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".heic", ".heif",
+}
 
 
 GERMAN_MONTHS = {
@@ -758,15 +775,20 @@ def harmonize_document(payslips: list[dict[str, Any]]) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Extract structured data from scanned German PDF payslips."
+        description="Extract structured data from scanned German payslips "
+        "(a single image-only PDF, or one or more page images)."
     )
-    parser.add_argument("pdf", type=Path, help="Path to the image-only PDF")
     parser.add_argument(
-        "-o", "--output-dir", type=Path, help="Output directory (default: beside PDF)"
+        "inputs", type=Path, nargs="+",
+        help="Path to one image-only PDF, or one/more page images "
+        "(JPG, PNG, WEBP, TIFF, HEIC) in page order",
     )
-    parser.add_argument("--dpi", type=int, default=300, help="Rendering DPI (default: 300)")
     parser.add_argument(
-        "--keep-images", action="store_true", help="Keep rendered page PNG files"
+        "-o", "--output-dir", type=Path, help="Output directory (default: beside input)"
+    )
+    parser.add_argument("--dpi", type=int, default=300, help="PDF rendering DPI (default: 300)")
+    parser.add_argument(
+        "--keep-images", action="store_true", help="Keep rendered/processed page PNG files"
     )
     parser.add_argument(
         "--tesseract-config", default="--oem 3 --psm 6",
@@ -775,11 +797,43 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def check_dependencies() -> None:
-    if shutil.which("pdftoppm") is None:
+def classify_inputs(inputs: list[Path]) -> tuple[str, Path | list[Path]]:
+    """Validate CLI inputs and return ("pdf"|"images", sources).
+
+    Raises ValueError with a user-facing message on invalid combinations.
+    """
+    missing = [str(path) for path in inputs if not path.is_file()]
+    if missing:
+        raise ValueError("input does not exist: " + ", ".join(missing))
+
+    suffixes = {path.suffix.lower() for path in inputs}
+    pdfs = [path for path in inputs if path.suffix.lower() == ".pdf"]
+    images = [path for path in inputs if path.suffix.lower() in IMAGE_SUFFIXES]
+    unknown = [
+        str(path) for path in inputs
+        if path.suffix.lower() != ".pdf" and path.suffix.lower() not in IMAGE_SUFFIXES
+    ]
+    if unknown:
+        raise ValueError("unsupported file type(s): " + ", ".join(unknown))
+    if pdfs and images:
+        raise ValueError("cannot mix a PDF with image files in one document.")
+    if len(pdfs) > 1:
+        raise ValueError("please provide a single PDF (one document per run).")
+    if pdfs:
+        return "pdf", pdfs[0]
+    return "images", images
+
+
+def check_dependencies(*, require_pdf: bool = True) -> None:
+    """Verify the local OCR toolchain is available.
+
+    ``require_pdf`` gates the Poppler check: rendering a PDF needs ``pdftoppm``,
+    but processing already-rasterized images does not.
+    """
+    if require_pdf and shutil.which("pdftoppm") is None:
         raise RuntimeError(
             "pdftoppm was not found. Install poppler-utils "
-            "(Ubuntu: sudo apt install poppler-utils)."
+            "(Ubuntu: sudo apt install poppler-utils; macOS: brew install poppler)."
         )
     try:
         languages = pytesseract.get_languages(config="")
@@ -790,8 +844,117 @@ def check_dependencies() -> None:
     if "deu" not in languages:
         raise RuntimeError(
             "German Tesseract data ('deu') is missing. "
-            "Ubuntu: sudo apt install tesseract-ocr-deu"
+            "Ubuntu: sudo apt install tesseract-ocr-deu; macOS: brew install tesseract-lang"
         )
+
+
+def is_pdf_source(sources: Path | str | list[Path]) -> bool:
+    return isinstance(sources, (str, Path)) and Path(sources).suffix.lower() == ".pdf"
+
+
+def _load_image_page(path: Path) -> Image.Image:
+    """Open a raster page and normalize orientation.
+
+    Phone photos frequently rely on an EXIF orientation flag rather than
+    physically rotating the pixels; Tesseract reads the raw pixels, so we bake
+    the rotation in first.
+    """
+    image = Image.open(path)
+    if path.suffix.lower() in {".heic", ".heif"} and not HEIF_SUPPORTED:
+        raise RuntimeError(
+            "HEIC/HEIF support is not installed. Run: pip install pillow-heif"
+        )
+    image.load()
+    return ImageOps.exif_transpose(image)
+
+
+def process_document(
+    sources: Path | str | list[Path],
+    output_dir: Path,
+    *,
+    dpi: int = 300,
+    keep_images: bool = False,
+    tesseract_config: str = "--oem 3 --psm 6",
+    output_stem: str = "result",
+    on_page: Callable[[dict[str, Any]], None] | None = None,
+    on_render: Callable[[int], None] | None = None,
+) -> dict[str, Any]:
+    """OCR and extract a payslip document from a PDF or ordered image pages.
+
+    ``sources`` is either a single PDF path or a list of image paths, where each
+    image is treated as one payslip page in upload order. Writes
+    ``<output_stem>.json`` and ``<output_stem>_summary.csv`` into ``output_dir``
+    and returns the assembled document. A failure on a single page is recorded
+    on that page (``error`` key) and skipped so one bad page cannot abort the
+    whole document. Optional callbacks report progress without coupling this
+    function to any particular interface (CLI or web).
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    json_path = output_dir / f"{output_stem}.json"
+    csv_path = output_dir / f"{output_stem}_summary.csv"
+    payslips: list[dict[str, Any]] = []
+
+    pdf_mode = is_pdf_source(sources)
+    if pdf_mode:
+        source_files = [Path(sources).name]
+    elif isinstance(sources, (str, Path)):
+        source_files = [Path(sources).name]
+    else:
+        source_files = [Path(item).name for item in sources]
+
+    with tempfile.TemporaryDirectory(prefix="payslip_ocr_") as temp_dir:
+        # A page is either a Poppler-rendered PNG path (PDF) or an image path.
+        if pdf_mode:
+            rendered = convert_from_path(
+                sources, dpi=dpi, fmt="png", output_folder=temp_dir,
+                paths_only=True, thread_count=1,
+            )
+            pages: list[tuple[str, Path]] = [("rendered", Path(p)) for p in rendered]
+        else:
+            image_paths = (
+                [Path(sources)] if isinstance(sources, (str, Path))
+                else [Path(item) for item in sources]
+            )
+            pages = [("image", path) for path in image_paths]
+
+        if on_render is not None:
+            on_render(len(pages))
+
+        for page_number, (kind, page_path) in enumerate(pages, start=1):
+            source: Image.Image | None = None
+            try:
+                source = (
+                    Image.open(page_path) if kind == "rendered"
+                    else _load_image_page(page_path)
+                )
+                image = preprocess_image(source)
+                if keep_images:
+                    image.save(output_dir / f"page_{page_number:03d}.png")
+                ocr = run_ocr(image, tesseract_config)
+                item = extract_payslip(ocr, page_number)
+            except Exception as exc:  # Continue after a corrupt page/OCR failure.
+                item = extract_payslip(OCRResult("", [], None), page_number)
+                item["error"] = str(exc)
+            finally:
+                if source is not None:
+                    source.close()
+            payslips.append(item)
+            if on_page is not None:
+                on_page(item)
+
+    harmonize_document(payslips)
+    document = {
+        "source_type": "pdf" if pdf_mode else "images",
+        "source_files": source_files,
+        "processed_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "dpi": dpi if pdf_mode else None,
+        "ocr_language": "deu",
+        "payslips": payslips,
+    }
+    with json_path.open("w", encoding="utf-8") as handle:
+        json.dump(document, handle, ensure_ascii=False, indent=2)
+    write_csv(csv_path, payslips)
+    return document
 
 
 def process_pdf(
@@ -804,73 +967,34 @@ def process_pdf(
     on_page: Callable[[dict[str, Any]], None] | None = None,
     on_render: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
-    """Render, OCR, and extract a scanned payslip PDF into structured data.
-
-    Writes ``<stem>.json`` and ``<stem>_summary.csv`` into ``output_dir`` and
-    returns the assembled document. A failure on a single page is recorded on
-    that page (``error`` key) and skipped so one bad page cannot abort the whole
-    document. Optional callbacks report progress without coupling this function
-    to any particular interface (CLI or web).
-    """
-    output_dir.mkdir(parents=True, exist_ok=True)
-    json_path = output_dir / f"{pdf_path.stem}.json"
-    csv_path = output_dir / f"{pdf_path.stem}_summary.csv"
-    payslips: list[dict[str, Any]] = []
-
-    with tempfile.TemporaryDirectory(prefix="payslip_ocr_") as temp_dir:
-        pages = convert_from_path(
-            pdf_path, dpi=dpi, fmt="png", output_folder=temp_dir,
-            paths_only=True, thread_count=1,
-        )
-        if on_render is not None:
-            on_render(len(pages))
-        for page_number, page_path in enumerate(pages, start=1):
-            try:
-                with Image.open(page_path) as source:
-                    image = preprocess_image(source)
-                    if keep_images:
-                        image.save(output_dir / f"page_{page_number:03d}.png")
-                    ocr = run_ocr(image, tesseract_config)
-                item = extract_payslip(ocr, page_number)
-            except Exception as exc:  # Continue after a corrupt page/OCR failure.
-                item = extract_payslip(OCRResult("", [], None), page_number)
-                item["error"] = str(exc)
-            payslips.append(item)
-            if on_page is not None:
-                on_page(item)
-
-    harmonize_document(payslips)
-    document = {
-        "source_pdf": str(pdf_path.resolve()),
-        "processed_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-        "dpi": dpi,
-        "ocr_language": "deu",
-        "payslips": payslips,
-    }
-    with json_path.open("w", encoding="utf-8") as handle:
-        json.dump(document, handle, ensure_ascii=False, indent=2)
-    write_csv(csv_path, payslips)
-    return document
+    """Backward-compatible wrapper that names outputs after the PDF stem."""
+    return process_document(
+        pdf_path, output_dir, dpi=dpi, keep_images=keep_images,
+        tesseract_config=tesseract_config, output_stem=Path(pdf_path).stem,
+        on_page=on_page, on_render=on_render,
+    )
 
 
 def main() -> int:
     args = parse_args()
-    if not args.pdf.is_file():
-        print(f"ERROR: PDF does not exist: {args.pdf}", file=sys.stderr)
+    try:
+        source_kind, sources = classify_inputs(args.inputs)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    if args.pdf.suffix.lower() != ".pdf":
-        print(f"ERROR: input must be a PDF: {args.pdf}", file=sys.stderr)
-        return 2
+
     if args.dpi < 150:
         print("WARNING: OCR below 150 DPI is likely to be unreliable.", file=sys.stderr)
 
     try:
-        check_dependencies()
+        check_dependencies(require_pdf=source_kind == "pdf")
     except RuntimeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    output_dir = args.output_dir or args.pdf.parent / f"{args.pdf.stem}_extracted"
+    primary = sources if source_kind == "pdf" else sources[0]
+    stem = Path(primary).stem
+    output_dir = args.output_dir or Path(primary).parent / f"{stem}_extracted"
 
     def report_render(count: int) -> None:
         print(f"Found {count} page(s). Starting German OCR.")
@@ -883,19 +1007,20 @@ def main() -> int:
             )
         print_page_result(item)
 
-    print(f"Rendering {args.pdf} at {args.dpi} DPI...")
+    label = str(primary) if source_kind == "pdf" else f"{len(sources)} image(s)"
+    print(f"Processing {label}...")
     try:
-        process_pdf(
-            args.pdf, output_dir, dpi=args.dpi, keep_images=args.keep_images,
-            tesseract_config=args.tesseract_config,
+        process_document(
+            sources, output_dir, dpi=args.dpi, keep_images=args.keep_images,
+            tesseract_config=args.tesseract_config, output_stem=stem,
             on_page=report_page, on_render=report_render,
         )
     except Exception as exc:
-        print(f"ERROR: could not process PDF: {exc}", file=sys.stderr)
+        print(f"ERROR: could not process input: {exc}", file=sys.stderr)
         return 1
 
-    print(f"\nJSON: {output_dir / (args.pdf.stem + '.json')}")
-    print(f"CSV:  {output_dir / (args.pdf.stem + '_summary.csv')}")
+    print(f"\nJSON: {output_dir / (stem + '.json')}")
+    print(f"CSV:  {output_dir / (stem + '_summary.csv')}")
     return 0
 
 

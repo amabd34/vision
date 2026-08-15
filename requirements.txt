@@ -1,4 +1,5 @@
 pdf2image
 pytesseract
 Pillow
+pillow-heif
 Flask
