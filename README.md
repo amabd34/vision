@@ -1,13 +1,19 @@
 # German Payslip OCR
 
-Extract structured data from scanned, image-only German payslip PDFs. Each page
-is rendered at 300 DPI, preprocessed, OCRed with German Tesseract data, and
-written to structured JSON plus a semicolon-delimited CSV summary.
+Extract structured data from scanned German payslips — either an image-only PDF
+or photos of your payslips. Each page is preprocessed, OCRed with German
+Tesseract data, and written to structured JSON plus a semicolon-delimited CSV
+summary.
 
 Two interfaces share the same offline OCR pipeline:
 
 - A command-line tool (`app.py`)
-- A private, local-only web UI (`web_app.py`) for uploading PDFs from a browser
+- A private, local-only web UI (`web_app.py`) with uploads and a payroll
+  dashboard that aggregates every payslip you add
+
+Supported inputs: a single image-only PDF, or one/more page images
+(JPG, PNG, WEBP, TIFF, HEIC). Multiple images are treated as ordered pages of
+one document.
 
 ## Install
 
@@ -30,6 +36,9 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
+HEIC/HEIF photos (the iPhone default) are supported through the `pillow-heif`
+package, which is included in `requirements.txt`.
+
 ## Web UI (private, local only)
 
 Start the browser interface:
@@ -38,9 +47,19 @@ Start the browser interface:
 ./.venv/bin/python web_app.py
 ```
 
-Then open `http://127.0.0.1:5000` in your browser. Upload a PDF; it is OCRed on
-this machine and the extracted months, downloads (JSON, CSV, original PDF), and
-a permanent delete button appear on the document page.
+Then open `http://127.0.0.1:5000` in your browser. Upload a PDF or one/more
+photos of a payslip; they are OCRed on this machine and the extracted months,
+downloads (JSON, CSV, and the original PDF or an images ZIP), and a permanent
+delete button appear on the document page.
+
+### Dashboard
+
+The dashboard at `http://127.0.0.1:5000/dashboard` aggregates every completed
+upload into one payroll overview: gross vs net trends, cumulative gross,
+overtime, earnings composition, deduction breakdown, and a full monthly table
+with summary cards. If the same payroll month is uploaded more than once, the
+newest upload is used. All charts are drawn locally with inline SVG — no
+charting CDN and no network access.
 
 Privacy properties:
 
@@ -59,15 +78,19 @@ fixed to loopback and will refuse to bind to a non-local address.
 ## Command line
 
 ```bash
+# A single image-only PDF
 python app.py /path/to/payslips.pdf
+
+# One or more page images, in page order
+python app.py page1.jpg page2.jpg page3.png
 ```
 
-By default, files are created in a `<pdf-name>_extracted` directory beside the
-input PDF:
+By default, files are created in a `<name>_extracted` directory beside the first
+input:
 
-- `<pdf-name>.json`: all structured values, OCR confidence, and complete raw
-  OCR text for every page
-- `<pdf-name>_summary.csv`: month, gross/net totals, overtime, and earnings
+- `<name>.json`: all structured values, OCR confidence, and complete raw OCR
+  text for every page
+- `<name>_summary.csv`: month, gross/net totals, overtime, and earnings
   components; UTF-8 with BOM and `;` separator for German Excel
 
 Useful options:
@@ -77,9 +100,20 @@ python app.py payslips.pdf --output-dir results --keep-images
 python app.py payslips.pdf --dpi 400 --tesseract-config "--oem 3 --psm 6"
 ```
 
-Use `python app.py --help` for all options. Missing or unreadable fields are
-stored as JSON `null`; processing continues and a warning is printed. Earnings
-that do not occur on a page are `null`, while overtime is an empty list.
+Use `python app.py --help` for all options. A PDF and image files cannot be
+mixed in one run. Missing or unreadable fields are stored as JSON `null`;
+processing continues and a warning is printed. Earnings that do not occur on a
+page are `null`, while overtime is an empty list.
+
+## Tests
+
+The test suite has no third-party dependencies and drives the pipeline plus the
+Flask app end to end (image ingestion, grouped photos, PDF regression, dashboard
+aggregation, duplicate-month handling, and private file permissions):
+
+```bash
+./.venv/bin/python tests/test_app.py
+```
 
 OCR is probabilistic. For payroll or legal use, review the JSON values against
 the original scans. The `ocr.raw_text` field preserves all recognized text for
