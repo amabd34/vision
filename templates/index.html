@@ -1,15 +1,27 @@
 {% extends "base.html" %}
 {% block content %}
+<section class="hero">
+  <div>
+    <h1>Your paychecks, privately on this Mac</h1>
+    <p class="muted">
+      Upload a payslip PDF or photos of your payslips. Everything is read with
+      local OCR and stored only on this computer.
+    </p>
+  </div>
+  <a class="btn primary large" href="{{ url_for('dashboard') }}">Open dashboard</a>
+</section>
+
 <section class="card">
-  <h1>Upload a scanned payslip PDF</h1>
+  <h2>Add a payslip</h2>
   <p class="muted">
-    The PDF is processed with local OCR (German). Nothing leaves this computer.
+    Choose a single PDF, one photo, or several photos of one document
+    (in page order). Accepted: PDF, JPG, PNG, WEBP, TIFF, HEIC.
   </p>
   <form class="upload-form" action="{{ url_for('upload') }}" method="post" enctype="multipart/form-data">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="file-field">
-      <span>Choose a PDF file</span>
-      <input type="file" name="pdf" accept="application/pdf,.pdf" required>
+      <span>Choose file(s)</span>
+      <input type="file" name="files" accept="application/pdf,.pdf,image/*,.heic,.heif" multiple required>
     </label>
     <button type="submit" class="btn primary">Upload and extract</button>
   </form>
@@ -22,6 +34,7 @@
     <thead>
       <tr>
         <th>File</th>
+        <th>Type</th>
         <th>Uploaded</th>
         <th>Status</th>
         <th>Months</th>
@@ -31,7 +44,13 @@
     <tbody>
       {% for doc in documents %}
       <tr>
-        <td>{{ doc.original_filename }}</td>
+        <td>
+          {{ doc.original_filename }}
+          {% if doc.file_count and doc.file_count > 1 %}
+          <span class="muted">(+{{ doc.file_count - 1 }} more)</span>
+          {% endif %}
+        </td>
+        <td class="muted">{{ 'Images' if doc.source_type == 'images' else 'PDF' }}</td>
         <td class="muted">{{ doc.uploaded_at }}</td>
         <td><span class="status status-{{ doc.status }}">{{ doc.status }}</span></td>
         <td>{{ doc.summary | length if doc.summary else 0 }}</td>
@@ -41,7 +60,7 @@
     </tbody>
   </table>
   {% else %}
-  <p class="muted">No documents yet. Upload a PDF to get started.</p>
+  <p class="muted">No documents yet. Upload a PDF or photos to get started.</p>
   {% endif %}
 </section>
 {% endblock %}

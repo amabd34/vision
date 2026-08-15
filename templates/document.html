@@ -65,14 +65,19 @@
   <div class="btn-row">
     <a class="btn" href="{{ url_for('download', doc_id=meta.id, kind='json') }}">JSON (all data)</a>
     <a class="btn" href="{{ url_for('download', doc_id=meta.id, kind='csv') }}">CSV summary</a>
+    {% if meta.source_type == 'images' %}
+    <a class="btn" href="{{ url_for('download', doc_id=meta.id, kind='images') }}">Original images (ZIP)</a>
+    {% else %}
     <a class="btn" href="{{ url_for('download', doc_id=meta.id, kind='pdf') }}">Original PDF</a>
+    {% endif %}
+    <a class="btn" href="{{ url_for('dashboard') }}">View dashboard</a>
   </div>
 </section>
 {% endif %}
 
 <section class="card danger-zone">
   <h2>Delete</h2>
-  <p class="muted">Permanently removes the PDF and all extracted results from this computer.</p>
+  <p class="muted">Permanently removes the uploaded file(s) and all extracted results from this computer.</p>
   <form action="{{ url_for('delete', doc_id=meta.id) }}" method="post"
         onsubmit="return confirm('Permanently delete this document and its results?');">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Payroll dashboard &middot; Payslip OCR{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+
+<section class="hero">
+  <div>
+    <h1>Payroll dashboard</h1>
+    <p class="muted" id="dash-subtitle">Loading your paychecks…</p>
+  </div>
+  <a class="btn" href="{{ url_for('index') }}">Upload more</a>
+</section>
+
+<div id="dash-empty" class="card" hidden>
+  <h2>No paychecks yet</h2>
+  <p class="muted">
+    Upload a payslip PDF or photos and the dashboard will fill in automatically.
+  </p>
+  <a class="btn primary" href="{{ url_for('index') }}">Add a payslip</a>
+</div>
+
+<div id="dash-content" hidden>
+  <section class="identity-bar card" id="identity-bar"></section>
+
+  <section class="cards-grid" id="summary-cards"></section>
+
+  <section class="card">
+    <h2>Gross vs net paid</h2>
+    <p class="muted caption">Monthly totals across all uploaded payslips (EUR).</p>
+    <div class="chart" id="chart-grossnet"></div>
+  </section>
+
+  <div class="chart-row">
+    <section class="card">
+      <h2>Cumulative gross</h2>
+      <p class="muted caption">Running gross per calendar year (EUR).</p>
+      <div class="chart" id="chart-cumulative"></div>
+    </section>
+    <section class="card">
+      <h2>Overtime hours</h2>
+      <p class="muted caption">Recognized overtime per month (hours).</p>
+      <div class="chart" id="chart-overtime"></div>
+    </section>
+  </div>
+
+  <div class="chart-row">
+    <section class="card">
+      <h2>Earnings composition</h2>
+      <p class="muted caption">Base pay, allowances, overtime and holiday pay (EUR).</p>
+      <div class="chart" id="chart-earnings"></div>
+      <div class="legend" id="legend-earnings"></div>
+    </section>
+    <section class="card">
+      <h2>Deductions</h2>
+      <p class="muted caption">Tax and social contributions per month (EUR).</p>
+      <div class="chart" id="chart-deductions"></div>
+      <div class="legend" id="legend-deductions"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <div class="table-head">
+      <h2>Monthly detail</h2>
+      <span class="muted" id="quality-note"></span>
+    </div>
+    <div class="table-scroll">
+      <table class="table" id="detail-table"></table>
+    </div>
+  </section>
+</div>
+
+<div id="dash-error" class="card" hidden>
+  <h2>Could not load the dashboard</h2>
+  <p class="error-text" id="dash-error-text"></p>
+</div>
+
+<script src="{{ url_for('static', filename='dashboard.js') }}"></script>
+{% endblock %}
