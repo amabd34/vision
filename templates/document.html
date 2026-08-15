@@ -23,6 +23,7 @@
 <section class="card">
   <h2>Extracted months</h2>
   {% if meta.summary %}
+  <div class="table-scroll">
   <table class="table">
     <thead>
       <tr>
@@ -55,6 +56,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
   {% else %}
   <p class="muted">No months were detected in this document.</p>
   {% endif %}

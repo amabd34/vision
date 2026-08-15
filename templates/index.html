@@ -30,6 +30,7 @@
 <section class="card">
   <h2>Your documents</h2>
   {% if documents %}
+  <div class="table-scroll">
   <table class="table">
     <thead>
       <tr>
@@ -59,6 +60,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
   {% else %}
   <p class="muted">No documents yet. Upload a PDF or photos to get started.</p>
   {% endif %}

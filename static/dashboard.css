@@ -19,14 +19,15 @@
   flex-wrap: wrap;
   gap: 26px;
 }
-.identity-item { display: flex; flex-direction: column; }
+.identity-item { display: flex; flex-direction: column; min-width: 0; }
 .identity-item .label {
   font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
 }
-.identity-item .value { font-size: 0.98rem; font-weight: 600; }
+/* IBAN and similar long unbroken strings must wrap instead of widening. */
+.identity-item .value { font-size: 0.98rem; font-weight: 600; overflow-wrap: anywhere; }
 
 /* Summary cards */
 .cards-grid {
@@ -40,7 +41,9 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 18px 20px;
+  min-width: 0;
 }
+.metric .metric-value { overflow-wrap: anywhere; }
 .metric .metric-label {
   font-size: 0.78rem;
   color: var(--muted);
@@ -60,8 +63,11 @@
 @media (max-width: 760px) {
   .chart-row { grid-template-columns: 1fr; }
 }
-.chart { width: 100%; }
-.chart svg { width: 100%; height: auto; display: block; }
+/* min-width:0 lets grid items shrink below the intrinsic width of the SVG
+   charts they contain, otherwise the whole page overflows on narrow phones. */
+.chart-row > .card { min-width: 0; }
+.chart { width: 100%; min-width: 0; }
+.chart svg { width: 100%; max-width: 100%; height: auto; display: block; }
 
 .axis-line { stroke: var(--border); stroke-width: 1; }
 .grid-line { stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 4; opacity: 0.5; }
@@ -85,6 +91,31 @@
   gap: 12px;
   margin-bottom: 12px;
 }
-.table-scroll { overflow-x: auto; }
 .table td.num, .table th.num { text-align: right; white-space: nowrap; }
 .table .warn { color: var(--warn); }
+
+/* --- Mobile / small screens ------------------------------------------------ */
+@media (max-width: 640px) {
+  .hero {
+    margin-bottom: 16px;
+    gap: 12px;
+  }
+  .hero h1 { font-size: 1.35rem; }
+  .hero .btn { width: 100%; text-align: center; }
+
+  .identity-bar { gap: 14px 20px; }
+
+  .cards-grid {
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .metric { padding: 14px 16px; }
+  .metric .metric-value { font-size: 1.3rem; }
+
+  .chart-row { gap: 16px; }
+
+  /* Axis labels are drawn in SVG viewBox units; bump them up so they stay
+     readable once the chart is scaled down to phone width. */
+  .axis-text { font-size: 16px; }
+}
