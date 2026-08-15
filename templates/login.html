@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Sign in &middot; Payslip OCR{% endblock %}
+{% block content %}
+<section class="card login-card">
+  <h1>Enter passcode</h1>
+  <p class="muted">
+    This device is reaching your payslips over the local network. Enter the
+    passcode to continue.
+  </p>
+  {% if error %}
+  <p class="error-text">{{ error }}</p>
+  {% endif %}
+  <form class="upload-form" action="{{ url_for('login') }}" method="post" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label class="file-field">
+      <span>Passcode</span>
+      <input type="password" name="passcode" autofocus required>
+    </label>
+    <button type="submit" class="btn primary">Sign in</button>
+  </form>
+</section>
+{% endblock %}

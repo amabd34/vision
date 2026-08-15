@@ -10,13 +10,16 @@ local directory.
 
 from __future__ import annotations
 
+import hmac
 import io
+import ipaddress
 import json
 import os
 import re
 import secrets
 import shutil
 import threading
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -48,6 +51,20 @@ MAX_UPLOAD_BYTES = 80 * 1024 * 1024  # Generous for a PDF or a batch of photos.
 MAX_IMAGES = 40  # Upper bound on a single grouped image upload.
 ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 DOC_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+# --- Optional LAN access (e.g. from your phone on the same Wi-Fi) ------------
+# By default the app is loopback-only. Set PAYSLIP_LAN=1 (or bind a non-local
+# host) to also accept requests from private-network addresses. Because the app
+# holds sensitive payslips, LAN mode REQUIRES a shared passcode: set
+# PAYSLIP_PASSCODE to a value only you know. Requests from private IPs are then
+# gated behind a login; loopback access is trusted as before.
+PASSCODE = os.environ.get("PAYSLIP_PASSCODE", "").strip()
+LAN_ENABLED = (
+    os.environ.get("PAYSLIP_LAN") == "1"
+    or os.environ.get("PAYSLIP_HOST", "127.0.0.1") not in ALLOWED_HOSTS
+)
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_failed_logins: dict[str, float] = {}
 # Only extensions we can OCR. Kept in sync with app.IMAGE_SUFFIXES.
 IMAGE_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".heic", ".heif",
@@ -139,6 +156,34 @@ def resolved_within(base: Path, target: Path) -> bool:
 
 def originals_dir(doc_id: str) -> Path:
     return doc_dir(doc_id) / "originals"
+
+
+# --- Network access helpers --------------------------------------------------
+
+def _is_private_host(host: str) -> bool:
+    """True for a private-range IPv4/IPv6 literal or an mDNS ``*.local`` name."""
+    if host.endswith(".local"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        return False
+
+
+def host_allowed(host: str) -> bool:
+    """Decide whether a request's Host header may be served.
+
+    Loopback is always allowed. When LAN mode is on, private-network addresses
+    are allowed too; public hostnames are always rejected to block
+    DNS-rebinding style access from the internet.
+    """
+    if host in LOOPBACK_HOSTS:
+        return True
+    return LAN_ENABLED and _is_private_host(host)
+
+
+def is_loopback_request(host: str) -> bool:
+    return host in LOOPBACK_HOSTS
 
 
 # --- Upload validation -------------------------------------------------------
@@ -450,13 +495,27 @@ def create_app() -> Flask:
     )
 
     @flask_app.before_request
-    def enforce_localhost() -> Response | None:
-        # Defense in depth: even though we bind to loopback, reject any request
-        # whose Host header is not local, blocking DNS-rebinding style access.
+    def enforce_host() -> Response | None:
+        # Defense in depth: reject any request whose Host header is not local
+        # (or, in LAN mode, not a private-network address). This blocks
+        # DNS-rebinding style access from the public internet.
         host = urlsplit(f"//{request.host}").hostname or ""
-        if host not in {"localhost", "127.0.0.1", "::1"}:
+        if not host_allowed(host):
             abort(403)
         return None
+
+    @flask_app.before_request
+    def require_login() -> Response | None:
+        # Loopback access on this Mac is trusted and never prompts. Requests
+        # arriving over the LAN must present the shared passcode first.
+        if not PASSCODE:
+            return None
+        host = urlsplit(f"//{request.host}").hostname or ""
+        if is_loopback_request(host) or session.get("authed"):
+            return None
+        if request.endpoint in {"login", "static"}:
+            return None
+        return redirect(url_for("login", next=request.full_path))
 
     @flask_app.after_request
     def security_headers(response: Response) -> Response:
@@ -472,8 +531,11 @@ def create_app() -> Flask:
         return response
 
     @flask_app.context_processor
-    def inject_csrf() -> dict[str, Any]:
-        return {"csrf_token": get_csrf_token()}
+    def inject_globals() -> dict[str, Any]:
+        host = urlsplit(f"//{request.host}").hostname or ""
+        # Only show a logout button when a passcode session is actually in use.
+        show_logout = bool(PASSCODE) and not is_loopback_request(host) and bool(session.get("authed"))
+        return {"csrf_token": get_csrf_token(), "show_logout": show_logout}
 
     def get_csrf_token() -> str:
         token = session.get("csrf_token")
@@ -497,6 +559,35 @@ def create_app() -> Flask:
     def too_large(_: Exception) -> tuple[str, int]:
         limit_mb = MAX_UPLOAD_BYTES // (1024 * 1024)
         return render_template("error.html", message=f"File exceeds the {limit_mb} MB limit."), 413
+
+    @flask_app.route("/login", methods=["GET", "POST"])
+    def login() -> Response | str:
+        if not PASSCODE:
+            return redirect(url_for("index"))
+        target = request.values.get("next") or url_for("index")
+        if not target.startswith("/"):  # only allow same-site relative redirects
+            target = url_for("index")
+        if request.method == "POST":
+            require_csrf()
+            addr = request.remote_addr or "unknown"
+            # Simple throttle: slow down repeated wrong guesses per client.
+            last = _failed_logins.get(addr)
+            if last and time.time() - last < 1.0:
+                time.sleep(1.0)
+            submitted = request.form.get("passcode", "")
+            if hmac.compare_digest(submitted, PASSCODE):
+                session["authed"] = True
+                _failed_logins.pop(addr, None)
+                return redirect(target)
+            _failed_logins[addr] = time.time()
+            return render_template("login.html", error="Incorrect passcode.", next=target), 401
+        return render_template("login.html", error=None, next=target)
+
+    @flask_app.route("/logout", methods=["POST"])
+    def logout() -> Response:
+        require_csrf()
+        session.pop("authed", None)
+        return redirect(url_for("login"))
 
     @flask_app.route("/")
     def index() -> str:
@@ -664,14 +755,48 @@ def create_app() -> Flask:
 app_wsgi = create_app()
 
 
+def _lan_ip() -> str | None:
+    """Best-effort primary LAN IPv4 for printing a reachable phone URL."""
+    import socket
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("192.168.255.255", 1))  # no packets sent; picks the route
+        return sock.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        sock.close()
+
+
 def main() -> int:
-    host = os.environ.get("PAYSLIP_HOST", "127.0.0.1")
     port = int(os.environ.get("PAYSLIP_PORT", "5000"))
-    if host not in ALLOWED_HOSTS:
-        # Prevent accidentally exposing private payslips on the network.
-        print(f"Refusing to bind to non-local host '{host}'. Use 127.0.0.1.")
-        return 2
-    print(f"Private payslip UI running at http://{host}:{port}  (local only)")
+    env_host = os.environ.get("PAYSLIP_HOST")
+
+    if LAN_ENABLED:
+        # Reachable from other devices (e.g. your phone) on the same network.
+        if not PASSCODE:
+            print(
+                "Refusing to expose payslips on the LAN without a passcode.\n"
+                "Set one first, for example:\n"
+                "  PAYSLIP_LAN=1 PAYSLIP_PASSCODE='choose-a-strong-passcode' "
+                "./.venv/bin/python web_app.py"
+            )
+            return 2
+        host = env_host or "0.0.0.0"
+        lan_ip = _lan_ip()
+        print(f"Payslip UI listening on http://{host}:{port}")
+        if lan_ip:
+            print(f"  On this Mac:     http://127.0.0.1:{port}")
+            print(f"  From your phone: http://{lan_ip}:{port}  (same Wi-Fi, passcode required)")
+        print("  A passcode is required for network access; loopback is trusted.")
+    else:
+        host = env_host or "127.0.0.1"
+        if host not in ALLOWED_HOSTS:
+            print(f"Refusing to bind to non-local host '{host}'. Use PAYSLIP_LAN=1 for LAN access.")
+            return 2
+        print(f"Private payslip UI running at http://{host}:{port}  (local only)")
+
     print("Uploaded files are stored under:", PRIVATE_DATA_DIR)
     app_wsgi.run(host=host, port=port, debug=False, use_reloader=False)
     return 0

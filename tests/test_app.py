@@ -215,6 +215,48 @@ def test_web_flow() -> None:
         check(not web_app.doc_dir(doc_id).exists(), f"deleted {doc_id[:8]}")
 
 
+LAN_TEST_SNIPPET = """
+import os, re, tempfile
+from pathlib import Path
+os.environ["PAYSLIP_LAN"] = "1"
+os.environ["PAYSLIP_PASSCODE"] = "test-passcode-xyz"
+os.environ["PAYSLIP_PORT"] = "5098"
+import web_app
+sandbox = Path(tempfile.mkdtemp(prefix="payslip_lan_"))
+web_app.PRIVATE_DATA_DIR = sandbox
+web_app.SECRET_KEY_FILE = sandbox / ".secret_key"
+web_app.ensure_private_root()
+web_app.app_wsgi.config["SECRET_KEY"] = web_app.load_or_create_secret_key()
+c = web_app.app_wsgi.test_client()
+LAN = {"Host": "192.168.50.10:5098"}
+assert c.get("/").status_code == 200, "loopback trusted"
+r = c.get("/dashboard", headers=LAN)
+assert r.status_code == 302 and "/login" in r.headers["Location"], "LAN requires login"
+page = c.get("/login", headers=LAN).data
+tok = re.search(rb'name="csrf_token" value="([0-9a-f]+)"', page).group(1).decode()
+assert c.post("/login", headers=LAN, data={"csrf_token": tok, "passcode": "wrong"}).status_code == 401
+assert c.post("/login", headers=LAN, data={"csrf_token": tok, "passcode": "test-passcode-xyz"}).status_code == 302
+assert c.get("/dashboard", headers=LAN).status_code == 200, "LAN allowed after login"
+assert c.get("/", headers={"Host": "evil.example.com"}).status_code == 403, "public host rejected"
+print("LAN_OK")
+"""
+
+
+def test_lan_passcode() -> None:
+    # LAN mode is decided from env at import time, so exercise it in a fresh
+    # interpreter to avoid disturbing the loopback tests above.
+    import subprocess
+
+    result = subprocess.run(
+        [sys.executable, "-c", LAN_TEST_SNIPPET],
+        capture_output=True, text=True, cwd=str(ROOT),
+    )
+    check("LAN_OK" in result.stdout, "LAN passcode gate (login required, wrong rejected, public blocked)")
+    if "LAN_OK" not in result.stdout:
+        print(result.stdout)
+        print(result.stderr)
+
+
 def main() -> int:
     # Redirect the web app's private storage to a throwaway directory so tests
     # never read or write the user's real payslips.
@@ -229,6 +271,7 @@ def main() -> int:
 
     test_pure_functions()
     test_web_flow()
+    test_lan_passcode()
     print(f"\nAll {PASSED} checks passed.")
     return 0
 

@@ -47,6 +47,11 @@ body {
   padding: 3px 10px;
 }
 
+.topbar-right { display: flex; align-items: center; gap: 12px; }
+.logout-form { margin: 0; }
+.btn.small { padding: 4px 12px; font-size: 0.8rem; }
+.login-card { max-width: 420px; margin: 40px auto; }
+
 .container {
   max-width: 960px;
   margin: 28px auto;

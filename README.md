@@ -72,8 +72,35 @@ Privacy properties:
 - Security relies on your macOS user account and FileVault. Anyone with access
   to your unlocked account can read these files, so keep FileVault enabled.
 
-Optional environment variables: `PAYSLIP_PORT` (default `5000`). The host is
-fixed to loopback and will refuse to bind to a non-local address.
+Optional environment variables: `PAYSLIP_PORT` (default `5000`). By default the
+host is fixed to loopback and will refuse to bind to a non-local address.
+
+### Access from your phone (same Wi-Fi)
+
+You can reach the app from another device on your local network — for example
+your iPhone. Because your payslips are sensitive, LAN access **requires a
+passcode**: the server refuses to expose them on the network without one.
+
+```bash
+PAYSLIP_LAN=1 PAYSLIP_PORT=8000 PAYSLIP_PASSCODE='choose-a-strong-passcode' \
+  ./.venv/bin/python web_app.py
+```
+
+On startup it prints the exact address to open on your phone, e.g.
+`http://192.168.178.22:8000`. The first time a networked device connects it must
+enter the passcode; access from this Mac over loopback (`127.0.0.1`) stays
+trusted and is never prompted.
+
+Notes and safeguards:
+
+- Port `5000` is used by macOS AirPlay Receiver, so pick another port such as
+  `8000` for LAN use (or disable *AirPlay Receiver* in System Settings).
+- Requests are only accepted from loopback and private-network addresses;
+  public hostnames are always rejected (anti DNS-rebinding).
+- Your Mac and phone must be on the same Wi-Fi. Traffic is plain HTTP on your
+  local network, so only enable this on a network you trust.
+- Anyone on your Wi-Fi who has the passcode can view your payslips, so choose a
+  strong passcode and keep it private.
 
 ## Command line
 
