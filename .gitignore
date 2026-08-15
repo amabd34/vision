@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.venv/
+*_extracted/
+
+# Private uploaded payslips and OCR results (never commit or upload)
+private_data/

@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Error &middot; Payslip OCR{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Something went wrong</h1>
+  <p class="error-text">{{ message }}</p>
+  <p><a class="btn" href="{{ url_for('index') }}">Back to start</a></p>
+</section>
+{% endblock %}

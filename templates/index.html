@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <h1>Upload a scanned payslip PDF</h1>
+  <p class="muted">
+    The PDF is processed with local OCR (German). Nothing leaves this computer.
+  </p>
+  <form class="upload-form" action="{{ url_for('upload') }}" method="post" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="file-field">
+      <span>Choose a PDF file</span>
+      <input type="file" name="pdf" accept="application/pdf,.pdf" required>
+    </label>
+    <button type="submit" class="btn primary">Upload and extract</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Your documents</h2>
+  {% if documents %}
+  <table class="table">
+    <thead>
+      <tr>
+        <th>File</th>
+        <th>Uploaded</th>
+        <th>Status</th>
+        <th>Months</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for doc in documents %}
+      <tr>
+        <td>{{ doc.original_filename }}</td>
+        <td class="muted">{{ doc.uploaded_at }}</td>
+        <td><span class="status status-{{ doc.status }}">{{ doc.status }}</span></td>
+        <td>{{ doc.summary | length if doc.summary else 0 }}</td>
+        <td><a class="btn" href="{{ url_for('document', doc_id=doc.id) }}">Open</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No documents yet. Upload a PDF to get started.</p>
+  {% endif %}
+</section>
+{% endblock %}

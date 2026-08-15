@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}{{ meta.original_filename }} &middot; Payslip OCR{% endblock %}
+{% block content %}
+<p><a class="link" href="{{ url_for('index') }}">&larr; Back to all documents</a></p>
+
+<section class="card" data-doc-id="{{ meta.id }}"
+         data-status-url="{{ url_for('status', doc_id=meta.id) }}"
+         id="doc-root">
+  <h1>{{ meta.original_filename }}</h1>
+  <p class="muted">Uploaded {{ meta.uploaded_at }}</p>
+
+  <div id="progress" class="progress-block">
+    <span class="status status-{{ meta.status }}" id="status-label">{{ meta.status }}</span>
+    <span id="progress-text" class="muted"></span>
+  </div>
+
+  {% if meta.status == 'error' %}
+  <p class="error-text">Processing failed: {{ meta.message }}</p>
+  {% endif %}
+</section>
+
+{% if meta.status == 'done' %}
+<section class="card">
+  <h2>Extracted months</h2>
+  {% if meta.summary %}
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Page</th>
+        <th>Month</th>
+        <th>Gross</th>
+        <th>Net paid</th>
+        <th>YTD gross</th>
+        <th>OT hours</th>
+        <th>OCR conf.</th>
+        <th>Warnings</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in meta.summary %}
+      <tr>
+        <td>{{ row.page }}</td>
+        <td>{{ row.month or '—' }}</td>
+        <td>{{ '%.2f'|format(row.gross) if row.gross is not none else '—' }}</td>
+        <td>{{ '%.2f'|format(row.net_paid) if row.net_paid is not none else '—' }}</td>
+        <td>{{ '%.2f'|format(row.year_to_date_gross) if row.year_to_date_gross is not none else '—' }}</td>
+        <td>{{ row.overtime_hours if row.overtime_hours is not none else '—' }}</td>
+        <td>{{ row.mean_confidence if row.mean_confidence is not none else '—' }}</td>
+        <td>
+          {% if row.error %}<span class="error-text">OCR error</span>
+          {% elif row.warnings %}{{ row.warnings | length }} missing
+          {% else %}<span class="ok">complete</span>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No months were detected in this document.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Downloads</h2>
+  <div class="btn-row">
+    <a class="btn" href="{{ url_for('download', doc_id=meta.id, kind='json') }}">JSON (all data)</a>
+    <a class="btn" href="{{ url_for('download', doc_id=meta.id, kind='csv') }}">CSV summary</a>
+    <a class="btn" href="{{ url_for('download', doc_id=meta.id, kind='pdf') }}">Original PDF</a>
+  </div>
+</section>
+{% endif %}
+
+<section class="card danger-zone">
+  <h2>Delete</h2>
+  <p class="muted">Permanently removes the PDF and all extracted results from this computer.</p>
+  <form action="{{ url_for('delete', doc_id=meta.id) }}" method="post"
+        onsubmit="return confirm('Permanently delete this document and its results?');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn danger">Delete permanently</button>
+  </form>
+</section>
+
+<script src="{{ url_for('static', filename='status.js') }}"></script>
+{% endblock %}
