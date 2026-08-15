@@ -48,6 +48,14 @@
   function number(v) { return v === null || v === undefined ? "—" : num.format(v); }
   function shortMonth(m) { return m || "—"; }
 
+  var monthFmt = new Intl.DateTimeFormat("en", { month: "long", year: "numeric" });
+  function longMonth(m) {
+    if (!m) return "—";
+    var parts = m.split("-");
+    var d = new Date(Number(parts[0]), Number(parts[1]) - 1, 1);
+    return isNaN(d) ? m : monthFmt.format(d);
+  }
+
   // --- Tiny SVG helpers ------------------------------------------------------
   function svgEl(tag, attrs, children) {
     var ns = "http://www.w3.org/2000/svg";
@@ -260,6 +268,103 @@
     return wrap;
   }
 
+  function breakdownList(title, entries) {
+    // entries: array of [label, value] pairs; null values are skipped.
+    var wrap = document.createElement("div");
+    wrap.className = "breakdown";
+    var h = document.createElement("h3");
+    h.className = "breakdown-title";
+    h.textContent = title;
+    wrap.appendChild(h);
+    var any = false;
+    entries.forEach(function (pair) {
+      if (pair[1] === null || pair[1] === undefined) return;
+      any = true;
+      var row = document.createElement("div");
+      row.className = "breakdown-row";
+      var l = document.createElement("span"); l.className = "breakdown-label"; l.textContent = pair[0];
+      var v = document.createElement("span"); v.className = "breakdown-value"; v.textContent = money(pair[1]);
+      row.appendChild(l); row.appendChild(v);
+      wrap.appendChild(row);
+    });
+    if (!any) {
+      var empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "None detected.";
+      wrap.appendChild(empty);
+    }
+    return wrap;
+  }
+
+  function renderLatest(data) {
+    var section = document.getElementById("latest-month");
+    section.textContent = "";
+    if (!data.months.length) { section.hidden = true; return; }
+    var m = data.months[data.months.length - 1];  // months are sorted ascending
+
+    var header = document.createElement("div");
+    header.className = "latest-head";
+    var title = document.createElement("h2");
+    title.textContent = "Latest month · " + longMonth(m.month);
+    header.appendChild(title);
+    if (m.document_id) {
+      var link = document.createElement("a");
+      link.className = "link";
+      link.href = "document/" + m.document_id;
+      link.textContent = "View source document";
+      header.appendChild(link);
+    }
+    section.appendChild(header);
+
+    var grid = document.createElement("div");
+    grid.className = "cards-grid";
+    grid.appendChild(metric("Gross", money(m.gross), null, "accent"));
+    grid.appendChild(metric("Net paid", money(m.net_paid), null, "good"));
+    var ded = m.deductions || {};
+    var dedTotal = ["lohnsteuer", "solidaritaetszuschlag", "kv", "rv", "av", "pv"]
+      .reduce(function (s, k) { return ded[k] != null ? s + ded[k] : s; }, 0);
+    var hasDed = ["lohnsteuer", "solidaritaetszuschlag", "kv", "rv", "av", "pv"]
+      .some(function (k) { return ded[k] != null; });
+    grid.appendChild(metric("Deductions", hasDed ? money(Math.round(dedTotal * 100) / 100) : "—"));
+    grid.appendChild(metric("Overtime", number(m.overtime_hours) + " h",
+      m.overtime_amount != null ? money(m.overtime_amount) : null));
+    section.appendChild(grid);
+
+    var breakdowns = document.createElement("div");
+    breakdowns.className = "breakdowns";
+    var e = m.earnings || {};
+    breakdowns.appendChild(breakdownList("Earnings", [
+      ["Base pay", e.festlohn],
+      ["Shift allowance", e.schichtzulage],
+      ["Dirt allowance", e.schmutzzulage],
+      ["Overtime", e.overtime],
+      ["Holiday pay", e.urlaubsgeld],
+    ]));
+    breakdowns.appendChild(breakdownList("Deductions", [
+      ["Income tax", ded.lohnsteuer],
+      ["Solidarity", ded.solidaritaetszuschlag],
+      ["Health (KV)", ded.kv],
+      ["Pension (RV)", ded.rv],
+      ["Unemployment (AV)", ded.av],
+      ["Care (PV)", ded.pv],
+    ]));
+    section.appendChild(breakdowns);
+
+    if (m.error) {
+      var warn = document.createElement("p");
+      warn.className = "error-text";
+      warn.textContent = "This month had an OCR error — values may be missing.";
+      section.appendChild(warn);
+    } else if (m.warnings && m.warnings.length) {
+      var note = document.createElement("p");
+      note.className = "muted caption";
+      note.textContent = m.warnings.length + " field(s) could not be read for this month.";
+      section.appendChild(note);
+    }
+
+    section.hidden = false;
+  }
+
   function renderIdentity(data) {
     var bar = document.getElementById("identity-bar");
     bar.textContent = "";
@@ -320,6 +425,7 @@
       data.totals.months + " month(s) aggregated from all uploads · generated " +
       data.generated_at.replace("T", " ");
     renderIdentity(data);
+    renderLatest(data);
     renderSummary(data);
 
     var months = data.months;

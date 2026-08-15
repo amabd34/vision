@@ -55,11 +55,14 @@ delete button appear on the document page.
 ### Dashboard
 
 The dashboard at `http://127.0.0.1:5000/dashboard` aggregates every completed
-upload into one payroll overview: gross vs net trends, cumulative gross,
-overtime, earnings composition, deduction breakdown, and a full monthly table
-with summary cards. If the same payroll month is uploaded more than once, the
-newest upload is used. All charts are drawn locally with inline SVG — no
-charting CDN and no network access.
+upload into one payroll overview. It opens with a **Latest month** highlight —
+your most recent payslip's gross, net, deductions, overtime, and full
+earnings/deduction breakdown, with a link to the source document — followed by
+an all-time overview: gross vs net trends, cumulative gross, overtime, earnings
+composition, deduction breakdown, and a full monthly table with summary cards.
+If the same payroll month is uploaded more than once, the newest upload is used.
+All charts are drawn locally with inline SVG — no charting CDN and no network
+access.
 
 Privacy properties:
 

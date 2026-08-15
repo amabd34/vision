@@ -29,6 +29,46 @@
 /* IBAN and similar long unbroken strings must wrap instead of widening. */
 .identity-item .value { font-size: 0.98rem; font-weight: 600; overflow-wrap: anywhere; }
 
+.section-title { margin: 6px 0 14px; font-size: 1.15rem; }
+
+/* Latest month highlight */
+.latest-card { border-color: var(--accent); }
+.latest-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.latest-head h2 { margin: 0; }
+.latest-card .cards-grid { margin-bottom: 18px; }
+.breakdowns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 22px;
+}
+@media (max-width: 640px) {
+  .breakdowns { grid-template-columns: 1fr; gap: 14px; }
+}
+.breakdown-title {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin: 0 0 8px;
+}
+.breakdown-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.breakdown-row:last-child { border-bottom: none; }
+.breakdown-label { color: var(--muted); }
+.breakdown-value { font-variant-numeric: tabular-nums; }
+
 /* Summary cards */
 .cards-grid {
   display: grid;
