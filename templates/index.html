@@ -17,15 +17,36 @@
     Choose a single PDF, one photo, or several photos of one document
     (in page order). Accepted: PDF, JPG, PNG, WEBP, TIFF, HEIC.
   </p>
-  <form class="upload-form" action="{{ url_for('upload') }}" method="post" enctype="multipart/form-data">
+  <form id="upload-form" class="upload-form" action="{{ url_for('upload') }}" method="post" enctype="multipart/form-data">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="file-field">
       <span>Choose file(s)</span>
-      <input type="file" name="files" accept="application/pdf,.pdf,image/*,.heic,.heif" multiple required>
+      <input id="file-input" type="file" name="files" accept="application/pdf,.pdf,image/*,.heic,.heif" multiple required>
     </label>
     <button type="submit" class="btn primary">Upload and extract</button>
   </form>
+  <p class="muted small-note">
+    Files you add are saved on this device first, then sent to your Mac. If the
+    Mac is off you can keep adding payslips&mdash;they upload automatically once
+    it&rsquo;s reachable again.
+  </p>
 </section>
+
+<section class="card" id="offline-queue" hidden>
+  <div class="queue-head">
+    <h2>Waiting to upload <span class="pill" id="queue-count">0</span></h2>
+    <div class="queue-controls">
+      <button type="button" class="btn small" id="queue-sync">Sync now</button>
+      <button type="button" class="btn small ghost danger" id="queue-clear">Clear offline data</button>
+    </div>
+  </div>
+  <p class="muted queue-auth" id="queue-auth" hidden>
+    Sign in on this device to finish syncing. Your queued files are kept safe here until then.
+    <a class="btn small" href="{{ url_for('login') }}">Sign in to sync</a>
+  </p>
+  <ul class="queue-list" id="queue-list"></ul>
+</section>
+<p class="muted" id="queue-empty" hidden></p>
 
 <section class="card">
   <h2>Your documents</h2>
@@ -65,4 +86,7 @@
   <p class="muted">No documents yet. Upload a PDF or photos to get started.</p>
   {% endif %}
 </section>
+
+<script src="{{ url_for('static', filename='idb.js') }}"></script>
+<script src="{{ url_for('static', filename='queue.js') }}"></script>
 {% endblock %}

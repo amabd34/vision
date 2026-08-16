@@ -215,6 +215,87 @@ def test_web_flow() -> None:
         check(not web_app.doc_dir(doc_id).exists(), f"deleted {doc_id[:8]}")
 
 
+def test_pwa_offline_queue() -> None:
+    """Installable shell delivery, idempotent sync API, and privacy exclusions."""
+    import web_app
+
+    client = web_app.app_wsgi.test_client()
+
+    def token() -> str:
+        page = client.get("/").data
+        return re.search(rb'name="csrf_token" value="([0-9a-f]+)"', page).group(1).decode()
+
+    # --- Installable app shell delivery --------------------------------------
+    manifest = client.get("/manifest.webmanifest")
+    check(manifest.status_code == 200, "manifest served")
+    check("application/manifest+json" in manifest.headers.get("Content-Type", ""),
+          "manifest content type")
+    man = json.loads(manifest.data)
+    check(man.get("scope") == "/" and man.get("start_url") == "/", "manifest scope/start_url")
+    check(len(man.get("icons", [])) >= 2, "manifest lists icons")
+
+    sw = client.get("/service-worker.js")
+    check(sw.status_code == 200, "service worker served")
+    check(sw.headers.get("Service-Worker-Allowed") == "/", "service worker root scope header")
+
+    for asset in ("/static/app.js", "/static/idb.js", "/static/queue.js",
+                  "/static/icons/icon-192.png", "/static/icons/apple-touch-icon-180.png"):
+        check(client.get(asset).status_code == 200, f"shell asset served: {asset}")
+
+    # --- Security headers allow the PWA without loosening the sandbox --------
+    csp = client.get("/").headers.get("Content-Security-Policy", "")
+    check("manifest-src 'self'" in csp, "CSP allows same-origin manifest")
+    check("worker-src 'self'" in csp, "CSP allows same-origin worker")
+    check("default-src 'none'" in csp and "'unsafe-inline'" not in csp,
+          "CSP stays locked down")
+
+    # --- Connectivity/auth probe and CSRF refresh ----------------------------
+    health = json.loads(client.get("/api/health").data)
+    check(health.get("ok") is True and health.get("authed") is True,
+          "health reports reachable + authed on loopback")
+    csrf = json.loads(client.get("/api/csrf").data)["csrf_token"]
+    check(bool(csrf), "csrf endpoint returns a token")
+
+    # --- Idempotent upload used by the offline queue -------------------------
+    tmp = Path(tempfile.mkdtemp(prefix="payslip_queue_"))
+    png = tmp / "dec.png"
+    make_payslip_image("Dezember 2026", "3.000,00", "2.050,00").save(png, "PNG")
+
+    def api_upload(client_id: str) -> tuple[int, dict]:
+        data = {"client_id": client_id, "csrf_token": token(),
+                "files": [(open(png, "rb"), "dec.png")]}
+        resp = client.post("/api/upload", data=data, content_type="multipart/form-data")
+        return resp.status_code, json.loads(resp.data)
+
+    cid = "queue-client-abcdef01"
+    s1, j1 = api_upload(cid)
+    check(s1 == 200 and "doc_id" in j1, "api upload accepted")
+    s2, j2 = api_upload(cid)
+    check(s2 == 200 and j2.get("duplicate") is True and j2["doc_id"] == j1["doc_id"],
+          "repeat client_id is idempotent (no duplicate document)")
+    sbad, jbad = api_upload("short")
+    check(sbad == 400 and "error" in jbad, "invalid client_id rejected")
+
+    # find_doc_by_client_id backs the idempotency guarantee
+    check(web_app.find_doc_by_client_id(cid) == j1["doc_id"], "client_id lookup finds the document")
+
+    client.post(f"/delete/{j1['doc_id']}", data={"csrf_token": token()})
+    check(not web_app.doc_dir(j1["doc_id"]).exists(), "queue test document cleaned up")
+
+    # --- Privacy: the service worker must never cache sensitive endpoints ----
+    sw_src = (ROOT / "static" / "service-worker.js").read_text(encoding="utf-8")
+    for guarded in ("/api/", "/status/", "/download/", "/upload", "/login", "/logout", "/delete"):
+        check(guarded in sw_src, f"service worker excludes {guarded} from caching")
+    check("private_data" not in sw_src, "service worker never references private storage")
+    # Precache list must only hold static app-shell assets, never an
+    # authenticated navigation (like "/", "/dashboard", or a document route).
+    shell_block = sw_src.split("SHELL_ASSETS")[1].split("]")[0]
+    precached = re.findall(r'"([^"]+)"', shell_block)
+    check(bool(precached), "shell precache list parsed")
+    check(all(p.startswith("/static/") or p == "/manifest.webmanifest" for p in precached),
+          "shell precache holds only static assets, no private navigations")
+
+
 LAN_TEST_SNIPPET = """
 import os, re, tempfile
 from pathlib import Path
@@ -232,6 +313,12 @@ LAN = {"Host": "192.168.50.10:5098"}
 assert c.get("/").status_code == 200, "loopback trusted"
 r = c.get("/dashboard", headers=LAN)
 assert r.status_code == 302 and "/login" in r.headers["Location"], "LAN requires login"
+# PWA shell + probe must load before login so the app can install/open offline.
+assert c.get("/manifest.webmanifest", headers=LAN).status_code == 200, "manifest pre-login"
+assert c.get("/service-worker.js", headers=LAN).status_code == 200, "service worker pre-login"
+import json as _json
+h = _json.loads(c.get("/api/health", headers=LAN).data)
+assert h["ok"] is True and h["authed"] is False, "health pre-login reports not authed on LAN"
 page = c.get("/login", headers=LAN).data
 tok = re.search(rb'name="csrf_token" value="([0-9a-f]+)"', page).group(1).decode()
 assert c.post("/login", headers=LAN, data={"csrf_token": tok, "passcode": "wrong"}).status_code == 401
@@ -271,6 +358,7 @@ def main() -> int:
 
     test_pure_functions()
     test_web_flow()
+    test_pwa_offline_queue()
     test_lan_passcode()
     print(f"\nAll {PASSED} checks passed.")
     return 0

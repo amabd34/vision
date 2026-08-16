@@ -463,11 +463,42 @@
     document.getElementById("dash-subtitle").textContent = "Something went wrong.";
   }
 
+  function showOfflineBanner(savedAt) {
+    var banner = document.getElementById("dash-offline");
+    if (!banner) return;
+    var when = "";
+    try { when = new Date(savedAt).toLocaleString(); } catch (e) { when = ""; }
+    banner.textContent = "Offline \u00b7 showing a saved copy from " + when +
+      ". Reconnect to your Mac for current figures.";
+    banner.hidden = false;
+  }
+
+  function saveSnapshot(data) {
+    if (window.PayslipDB) { PayslipDB.snapshotSet(data).catch(function () {}); }
+  }
+
+  function renderFromSnapshot() {
+    if (!window.PayslipDB) { showError("The dashboard is unavailable offline."); return; }
+    PayslipDB.snapshotGet().then(function (rec) {
+      if (rec && rec.payload && rec.payload.months && rec.payload.months.length) {
+        showOfflineBanner(rec.savedAt);
+        render(rec.payload);
+      } else {
+        showError("No saved dashboard is available offline yet.");
+      }
+    }).catch(function () { showError("No saved dashboard is available offline yet."); });
+  }
+
   fetch("api/dashboard", { headers: { Accept: "application/json" } })
     .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
     .then(function (data) {
-      if (!data.months || data.months.length === 0) { showEmpty(); return; }
+      if (!data.months || data.months.length === 0) {
+        saveSnapshot(data);  // remember the empty state too, so it's accurate
+        showEmpty();
+        return;
+      }
+      saveSnapshot(data);
       render(data);
     })
-    .catch(function (e) { showError(String(e)); });
+    .catch(function () { renderFromSnapshot(); });
 })();

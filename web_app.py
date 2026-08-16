@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import threading
 import time
 import zipfile
@@ -45,12 +46,20 @@ import app as pipeline
 # --- Configuration -----------------------------------------------------------
 
 BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
 PRIVATE_DATA_DIR = BASE_DIR / "private_data"
 SECRET_KEY_FILE = PRIVATE_DATA_DIR / ".secret_key"
+# TLS material for the installable offline PWA lives here, git-ignored with the
+# rest of private_data. Only the public CA copy is ever meant to leave the Mac.
+TLS_DIR = PRIVATE_DATA_DIR / "tls"
+CERT_FILE = TLS_DIR / "cert.pem"
+KEY_FILE = TLS_DIR / "key.pem"
+CA_COPY = TLS_DIR / "rootCA.pem"
 MAX_UPLOAD_BYTES = 80 * 1024 * 1024  # Generous for a PDF or a batch of photos.
 MAX_IMAGES = 40  # Upper bound on a single grouped image upload.
 ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 DOC_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 # --- Optional LAN access (e.g. from your phone on the same Wi-Fi) ------------
 # By default the app is loopback-only. Set PAYSLIP_LAN=1 (or bind a non-local
@@ -158,6 +167,121 @@ def originals_dir(doc_id: str) -> Path:
     return doc_dir(doc_id) / "originals"
 
 
+# --- Local HTTPS for the installable PWA -------------------------------------
+
+def ensure_tls_dir() -> None:
+    ensure_private_root()
+    TLS_DIR.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(TLS_DIR, 0o700)
+
+
+def resolve_tls() -> tuple[Path, Path] | None:
+    """Return (cert, key) if a usable local certificate is configured."""
+    cert = Path(os.environ.get("PAYSLIP_CERT", CERT_FILE))
+    key = Path(os.environ.get("PAYSLIP_KEY", KEY_FILE))
+    if cert.is_file() and key.is_file():
+        return cert, key
+    return None
+
+
+def local_hostname() -> str:
+    """Best-effort Bonjour/mDNS hostname (e.g. ``Amers-MacBook-Air.local``).
+
+    Prefer the macOS LocalHostName over ``socket.gethostname()``, which often
+    returns a router-assigned name like ``Mac.fritz.box`` that iPhones cannot
+    resolve.
+    """
+    import shutil as sh
+    import socket
+    import subprocess
+
+    if sh.which("scutil"):
+        try:
+            local = subprocess.run(
+                ["scutil", "--get", "LocalHostName"],
+                capture_output=True, text=True, check=True,
+            ).stdout.strip()
+            if local:
+                return local if local.endswith(".local") else f"{local}.local"
+        except (subprocess.CalledProcessError, OSError):
+            pass
+    try:
+        name = socket.gethostname()
+    except OSError:
+        return "localhost"
+    if not name or name in {"localhost", "localhost.local"}:
+        return "localhost"
+    return name if name.endswith(".local") else f"{name.split('.')[0]}.local"
+
+
+def setup_local_cert() -> int:
+    """Generate a trusted local certificate with mkcert into private_data/tls.
+
+    The mkcert CA public certificate is copied next to it so it can be installed
+    on the iPhone. The CA *private* key is never touched or copied.
+    """
+    import shutil as sh
+    import subprocess
+
+    ensure_tls_dir()
+    if sh.which("mkcert") is None:
+        print(
+            "mkcert was not found. Install it first, then re-run:\n"
+            "  brew install mkcert nss\n"
+            "  ./.venv/bin/python web_app.py --setup-cert"
+        )
+        return 2
+
+    hostname = local_hostname()
+    lan = _lan_ip()
+    names = [hostname, "localhost", "127.0.0.1", "::1"]
+    if lan and lan not in names:
+        names.insert(1, lan)
+
+    install = subprocess.run(["mkcert", "-install"])
+    if install.returncode != 0:
+        print(
+            "Note: could not add the CA to this Mac's system keychain "
+            "(needs your password). The iPhone install still works: you trust "
+            "the public CA there separately. To trust it on this Mac later, run:\n"
+            "  mkcert -install"
+        )
+    try:
+        subprocess.run(
+            ["mkcert", "-cert-file", str(CERT_FILE), "-key-file", str(KEY_FILE), *names],
+            check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        print(f"mkcert failed: {exc}")
+        return 2
+    os.chmod(CERT_FILE, 0o600)
+    os.chmod(KEY_FILE, 0o600)
+
+    try:
+        caroot = subprocess.run(
+            ["mkcert", "-CAROOT"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        root = Path(caroot) / "rootCA.pem"
+        if root.is_file():
+            sh.copyfile(root, CA_COPY)
+            os.chmod(CA_COPY, 0o600)
+    except (subprocess.CalledProcessError, OSError):
+        pass
+
+    print("Local certificate created for:", ", ".join(names))
+    print(f"  Certificate: {CERT_FILE}")
+    print(f"  Private key: {KEY_FILE}")
+    if CA_COPY.is_file():
+        print(f"  CA to trust on the iPhone (AirDrop this file only): {CA_COPY}")
+    print(
+        "\nNext: AirDrop the rootCA.pem to your iPhone, install it "
+        "(Settings > Profile Downloaded), then enable full trust under\n"
+        "  Settings > General > About > Certificate Trust Settings.\n"
+        f"Then start the app and open  https://{hostname}:8000  in Safari."
+    )
+    return 0
+
+
 # --- Network access helpers --------------------------------------------------
 
 def _is_private_host(host: str) -> bool:
@@ -236,6 +360,92 @@ def build_originals_zip(doc_id: str) -> bytes | None:
             if resolved_within(source, path):
                 archive.write(path, arcname=path.name)
     return buffer.getvalue()
+
+
+# --- Shared upload handling (server form + offline queue API) ----------------
+
+def find_doc_by_client_id(client_id: str) -> str | None:
+    """Return an existing document id for a client upload id, if any.
+
+    Lets the offline queue retry safely: if a previous attempt already stored
+    the document (even if the response was lost), the retry is a no-op rather
+    than creating a duplicate.
+    """
+    for meta in list_documents():
+        if meta.get("client_id") == client_id and meta.get("status") != "error":
+            return meta.get("id")
+    return None
+
+
+def create_document_from_blobs(
+    blobs: list[tuple[str, bytes]], *, client_id: str | None = None
+) -> tuple[str, str]:
+    """Validate, privately store, and enqueue OCR for an upload.
+
+    ``blobs`` is a list of (filename, data). Returns (doc_id, source_type).
+    Raises ValueError with a user-facing message on invalid input.
+    """
+    if not blobs:
+        raise ValueError("No file was provided.")
+    if len(blobs) > MAX_IMAGES:
+        raise ValueError(f"Too many files (max {MAX_IMAGES}).")
+
+    kinds: set[str] = set()
+    for name, data in blobs:
+        if not data:
+            raise ValueError(f"Empty file: {Path(name).name}")
+        kind = sniff_upload_kind(data[:16])
+        if kind is None:
+            raise ValueError(
+                f"Unsupported or unreadable file: {Path(name).name}. "
+                "Upload a PDF or page images (JPG, PNG, WEBP, TIFF, HEIC)."
+            )
+        kinds.add(kind)
+    if "pdf" in kinds and "image" in kinds:
+        raise ValueError("Please upload either one PDF or image files, not both.")
+    if kinds == {"pdf"} and len(blobs) > 1:
+        raise ValueError("Please upload a single PDF per document.")
+
+    doc_id = secrets.token_hex(16)
+    directory = doc_dir(doc_id)
+    directory.mkdir(mode=0o700)
+
+    if kinds == {"pdf"}:
+        source_type = "pdf"
+        display_name, data = blobs[0]
+        store_upload(directory, data, "original.pdf")
+        source_files = [Path(display_name).name]
+    else:
+        source_type = "images"
+        images = originals_dir(doc_id)
+        images.mkdir(mode=0o700)
+        source_files = []
+        for index, (name, data) in enumerate(blobs, start=1):
+            suffix = Path(name).suffix.lower()
+            if suffix not in IMAGE_EXTENSIONS:
+                suffix = ".jpg"  # HEIC misnamed etc.; extension is cosmetic here
+            store_upload(images, data, f"page_{index:03d}{suffix}")
+            source_files.append(Path(name).name)
+
+    meta: dict[str, Any] = {
+        "id": doc_id,
+        "source_type": source_type,
+        "original_filename": source_files[0],
+        "source_files": source_files,
+        "file_count": len(source_files),
+        "uploaded_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "status": "queued",
+        "message": None,
+        "pages_total": None,
+        "pages_done": 0,
+        "processed_at": None,
+        "summary": [],
+    }
+    if client_id:
+        meta["client_id"] = client_id
+    write_private_json(meta_path(doc_id), meta)
+    _executor.submit(run_job, doc_id)
+    return doc_id, source_type
 
 
 # --- Extraction summary for display ------------------------------------------
@@ -513,7 +723,9 @@ def create_app() -> Flask:
         host = urlsplit(f"//{request.host}").hostname or ""
         if is_loopback_request(host) or session.get("authed"):
             return None
-        if request.endpoint in {"login", "static"}:
+        # The PWA shell assets and connectivity probe must load before login so
+        # the app can install, open offline, and detect when to prompt sign-in.
+        if request.endpoint in {"login", "static", "service_worker", "manifest", "api_health"}:
             return None
         return redirect(url_for("login", next=request.full_path))
 
@@ -523,9 +735,11 @@ def create_app() -> Flask:
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         # Fully self-contained: only same-origin assets, no external network.
+        # manifest-src/worker-src are required for the installable offline PWA.
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; img-src 'self'; style-src 'self'; "
-            "script-src 'self'; connect-src 'self'; form-action 'self'; "
+            "script-src 'self'; connect-src 'self'; manifest-src 'self'; "
+            "worker-src 'self'; form-action 'self'; "
             "base-uri 'none'; frame-ancestors 'none'"
         )
         return response
@@ -605,81 +819,76 @@ def create_app() -> Flask:
             mimetype="application/json",
         )
 
+    def _json(payload: dict[str, Any], status: int = 200) -> Response:
+        return flask_app.response_class(
+            json.dumps(payload, ensure_ascii=False), status=status,
+            mimetype="application/json",
+        )
+
+    @flask_app.route("/manifest.webmanifest")
+    def manifest() -> Response:
+        response = send_file(STATIC_DIR / "manifest.webmanifest",
+                             mimetype="application/manifest+json")
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+    @flask_app.route("/service-worker.js")
+    def service_worker() -> Response:
+        # Served from the root so its scope covers the whole origin.
+        response = send_file(STATIC_DIR / "service-worker.js",
+                             mimetype="text/javascript")
+        response.headers["Service-Worker-Allowed"] = "/"
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+    @flask_app.route("/api/health")
+    def api_health() -> Response:
+        # Reachable without login so the phone can detect connectivity and
+        # decide whether to prompt sign-in before syncing the queue.
+        host = urlsplit(f"//{request.host}").hostname or ""
+        authed = is_loopback_request(host) or bool(session.get("authed"))
+        return _json({"ok": True, "authed": authed})
+
+    @flask_app.route("/api/csrf")
+    def api_csrf() -> Response:
+        return _json({"csrf_token": get_csrf_token()})
+
+    def _read_upload_blobs() -> list[tuple[str, bytes]]:
+        uploads = request.files.getlist("files") or request.files.getlist("pdf")
+        uploads = [f for f in uploads if f and f.filename]
+        return [(Path(f.filename).name, f.read()) for f in uploads]
+
     @flask_app.route("/upload", methods=["POST"])
     def upload() -> Response:
         require_csrf()
-        # Accept the new multi-file field, falling back to the legacy name.
-        uploads = request.files.getlist("files") or request.files.getlist("pdf")
-        uploads = [f for f in uploads if f and f.filename]
-        if not uploads:
-            abort(400, description="No file was provided.")
-        if len(uploads) > MAX_IMAGES:
-            abort(400, description=f"Too many files (max {MAX_IMAGES}).")
-
-        # Read and classify every upload before writing anything to disk.
-        blobs: list[tuple[str, bytes]] = []
-        kinds: set[str] = set()
-        for item in uploads:
-            data = item.read()
-            if not data:
-                abort(400, description=f"Empty file: {Path(item.filename).name}")
-            kind = sniff_upload_kind(data[:16])
-            if kind is None:
-                abort(
-                    400,
-                    description=(
-                        f"Unsupported or unreadable file: {Path(item.filename).name}. "
-                        "Upload a PDF or page images (JPG, PNG, WEBP, TIFF, HEIC)."
-                    ),
-                )
-            kinds.add(kind)
-            blobs.append((Path(item.filename).name, data))
-
-        if "pdf" in kinds and "image" in kinds:
-            abort(400, description="Please upload either one PDF or image files, not both.")
-        if kinds == {"pdf"} and len(blobs) > 1:
-            abort(400, description="Please upload a single PDF per document.")
-
-        doc_id = secrets.token_hex(16)
-        directory = doc_dir(doc_id)
-        directory.mkdir(mode=0o700)
-
-        if kinds == {"pdf"}:
-            source_type = "pdf"
-            display_name, data = blobs[0]
-            store_upload(directory, data, "original.pdf")
-            source_files = [display_name]
-        else:
-            source_type = "images"
-            images = originals_dir(doc_id)
-            images.mkdir(mode=0o700)
-            source_files = []
-            for index, (name, data) in enumerate(blobs, start=1):
-                suffix = Path(name).suffix.lower()
-                if suffix not in IMAGE_EXTENSIONS:
-                    suffix = ".jpg"  # HEIC misnamed etc.; extension is cosmetic here
-                store_upload(images, data, f"page_{index:03d}{suffix}")
-                source_files.append(name)
-
-        write_private_json(
-            meta_path(doc_id),
-            {
-                "id": doc_id,
-                "source_type": source_type,
-                "original_filename": source_files[0],
-                "source_files": source_files,
-                "file_count": len(source_files),
-                "uploaded_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-                "status": "queued",
-                "message": None,
-                "pages_total": None,
-                "pages_done": 0,
-                "processed_at": None,
-                "summary": [],
-            },
-        )
-        _executor.submit(run_job, doc_id)
+        try:
+            doc_id, _ = create_document_from_blobs(_read_upload_blobs())
+        except ValueError as exc:
+            abort(400, description=str(exc))
         return redirect(url_for("document", doc_id=doc_id))
+
+    @flask_app.route("/api/upload", methods=["POST"])
+    def api_upload() -> Response:
+        """Idempotent JSON upload used by the offline queue sync.
+
+        A stable ``client_id`` makes retries safe: if the same id was already
+        stored, we return the existing document instead of duplicating it.
+        """
+        require_csrf()
+        client_id = (request.form.get("client_id") or "").strip()
+        if client_id and not CLIENT_ID_RE.match(client_id):
+            return _json({"error": "Invalid client_id."}, 400)
+        if client_id:
+            existing = find_doc_by_client_id(client_id)
+            if existing:
+                return _json({"doc_id": existing, "duplicate": True})
+        try:
+            doc_id, source_type = create_document_from_blobs(
+                _read_upload_blobs(), client_id=client_id or None
+            )
+        except ValueError as exc:
+            return _json({"error": str(exc)}, 400)
+        return _json({"doc_id": doc_id, "source_type": source_type})
 
     @flask_app.route("/document/<doc_id>")
     def document(doc_id: str) -> str:
@@ -770,8 +979,14 @@ def _lan_ip() -> str | None:
 
 
 def main() -> int:
+    if "--setup-cert" in sys.argv[1:]:
+        return setup_local_cert()
+
     port = int(os.environ.get("PAYSLIP_PORT", "5000"))
     env_host = os.environ.get("PAYSLIP_HOST")
+    tls = resolve_tls()
+    ssl_context = (str(tls[0]), str(tls[1])) if tls else None
+    scheme = "https" if ssl_context else "http"
 
     if LAN_ENABLED:
         # Reachable from other devices (e.g. your phone) on the same network.
@@ -785,20 +1000,30 @@ def main() -> int:
             return 2
         host = env_host or "0.0.0.0"
         lan_ip = _lan_ip()
-        print(f"Payslip UI listening on http://{host}:{port}")
-        if lan_ip:
-            print(f"  On this Mac:     http://127.0.0.1:{port}")
-            print(f"  From your phone: http://{lan_ip}:{port}  (same Wi-Fi, passcode required)")
+        hostname = local_hostname()
+        print(f"Payslip UI listening on {scheme}://{host}:{port}")
+        print(f"  On this Mac:     {scheme}://127.0.0.1:{port}")
+        if ssl_context:
+            print(f"  From your phone: {scheme}://{hostname}:{port}  (install as an app; passcode required)")
+        elif lan_ip:
+            print(f"  From your phone: {scheme}://{lan_ip}:{port}  (same Wi-Fi, passcode required)")
         print("  A passcode is required for network access; loopback is trusted.")
+        if not ssl_context:
+            print(
+                "  Tip: installing the offline app on iPhone needs HTTPS. Run\n"
+                "       ./.venv/bin/python web_app.py --setup-cert  to enable it."
+            )
     else:
         host = env_host or "127.0.0.1"
         if host not in ALLOWED_HOSTS:
             print(f"Refusing to bind to non-local host '{host}'. Use PAYSLIP_LAN=1 for LAN access.")
             return 2
-        print(f"Private payslip UI running at http://{host}:{port}  (local only)")
+        print(f"Private payslip UI running at {scheme}://{host}:{port}  (local only)")
 
     print("Uploaded files are stored under:", PRIVATE_DATA_DIR)
-    app_wsgi.run(host=host, port=port, debug=False, use_reloader=False)
+    app_wsgi.run(
+        host=host, port=port, debug=False, use_reloader=False, ssl_context=ssl_context
+    )
     return 0
 
 

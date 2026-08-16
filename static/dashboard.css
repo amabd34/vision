@@ -11,6 +11,16 @@
 
 .btn.large { padding: 12px 22px; font-size: 1rem; }
 
+.offline-banner {
+  margin: 0 0 18px;
+  padding: 10px 14px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  background: rgba(224, 163, 74, 0.12);
+  color: var(--warn);
+  font-size: 0.9rem;
+}
+
 .caption { margin-top: -6px; margin-bottom: 14px; font-size: 0.82rem; }
 
 /* Identity bar */

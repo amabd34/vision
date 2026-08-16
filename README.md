@@ -105,6 +105,67 @@ Notes and safeguards:
 - Anyone on your Wi-Fi who has the passcode can view your payslips, so choose a
   strong passcode and keep it private.
 
+### Install the offline app on your iPhone
+
+The web UI can be installed on your iPhone as an app that opens even while your
+Mac is off. You can select payslip photos while offline; they are stored on the
+phone and upload themselves the next time you open the app with the Mac
+reachable. iOS has no true background sync, so uploads are retried when the app
+launches, returns to the foreground, or the network comes back, plus a **Sync
+now** button.
+
+Installing requires HTTPS (iOS only enables service workers in a secure
+context). A one-time local certificate makes this work without any cloud
+service.
+
+1. Create a trusted local certificate (uses [`mkcert`](https://github.com/FiloSottile/mkcert)):
+
+   ```bash
+   brew install mkcert nss
+   ./.venv/bin/python web_app.py --setup-cert
+   ```
+
+   This writes `cert.pem`, `key.pem`, and a public `rootCA.pem` into
+   `private_data/tls/` (git-ignored, owner-only). Only the public `rootCA.pem`
+   is meant to leave the Mac — the CA **private** key is never copied.
+
+2. Trust the CA on the iPhone (one time): AirDrop `private_data/tls/rootCA.pem`
+   to the phone, then *Settings → General → VPN & Device Management* to install
+   the profile, and enable it under *Settings → General → About → Certificate
+   Trust Settings*.
+
+3. Start the app for LAN access (HTTPS is used automatically once the
+   certificate exists):
+
+   ```bash
+   PAYSLIP_LAN=1 PAYSLIP_PORT=8000 PAYSLIP_PASSCODE='choose-a-strong-passcode' \
+     ./.venv/bin/python web_app.py
+   ```
+
+   It prints an `https://<your-mac-name>.local:8000` address. Open it in Safari,
+   enter the passcode, then use *Share → Add to Home Screen*.
+
+Using the offline queue:
+
+- Selecting files always saves them on the phone first, then uploads. If the Mac
+  is unreachable they stay queued (with a pending count and per-item status).
+- Each queued item carries a stable client id, so retries never create duplicate
+  documents — if a response is lost, the next attempt is recognized as the same
+  upload. A phone-side copy is deleted only after the Mac confirms it stored it.
+- If your login expired while offline, the queue shows **Sign in to sync**
+  without dropping any queued files.
+- The dashboard keeps a labelled snapshot of the last data it loaded, so it can
+  be viewed offline; an **Offline** badge and the saved timestamp make clear it
+  is a saved copy, not live server data.
+- **Clear offline data** on the upload page removes every queued file and the
+  cached snapshot from the phone.
+
+Privacy note for the phone copy: queued payslip images and the dashboard
+snapshot are stored in app-scoped storage on the iPhone and are protected by iOS
+device encryption, but they are still private payroll data kept on the phone
+until they upload or you clear them. TLS keeps LAN traffic encrypted, and public
+hostnames are still rejected.
+
 ## Command line
 
 ```bash
@@ -139,7 +200,9 @@ page are `null`, while overtime is an empty list.
 
 The test suite has no third-party dependencies and drives the pipeline plus the
 Flask app end to end (image ingestion, grouped photos, PDF regression, dashboard
-aggregation, duplicate-month handling, and private file permissions):
+aggregation, duplicate-month handling, private file permissions, and the offline
+PWA: manifest/service-worker delivery, security headers, idempotent upload
+retries, and cache privacy exclusions):
 
 ```bash
 ./.venv/bin/python tests/test_app.py

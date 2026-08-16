@@ -2,14 +2,22 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{% block title %}Private Payslip OCR{% endblock %}</title>
+  <meta name="theme-color" content="#0f1115">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Payslips">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon-180.png') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="{{ url_for('index') }}">Payslip OCR</a>
     <span class="topbar-right">
+      <span class="badge offline-pill" title="You are offline; changes will sync when reconnected">Offline</span>
       <span class="badge" title="All processing happens on this computer only">Local &middot; Private</span>
       {% if show_logout %}
       <form class="logout-form" action="{{ url_for('logout') }}" method="post">
@@ -25,5 +33,6 @@
   <footer class="footer">
     Files are stored only on this Mac and are never uploaded to the internet.
   </footer>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>

@@ -11,6 +11,8 @@
   <a class="btn" href="{{ url_for('index') }}">Upload more</a>
 </section>
 
+<div id="dash-offline" class="offline-banner" hidden></div>
+
 <div id="dash-empty" class="card" hidden>
   <h2>No paychecks yet</h2>
   <p class="muted">
@@ -77,5 +79,6 @@
   <p class="error-text" id="dash-error-text"></p>
 </div>
 
+<script src="{{ url_for('static', filename='idb.js') }}"></script>
 <script src="{{ url_for('static', filename='dashboard.js') }}"></script>
 {% endblock %}
